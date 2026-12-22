@@ -72,19 +72,21 @@ function getTexts() {
 function toggleWidgetVisibility(widget, visible) {
     if (!widget) return;
     if (visible) {
-        if (widget._origType) {
-            widget.type = widget._origType;
+        if (widget._isCollapsed) {
             widget.computeSize = widget._origComputeSize;
-            delete widget._origType;
+            widget.draw = widget._origDraw;
             delete widget._origComputeSize;
+            delete widget._origDraw;
+            delete widget._isCollapsed;
         }
     } else {
-        if (!widget._origType) {
-            widget._origType = widget.type;
+        if (!widget._isCollapsed) {
             widget._origComputeSize = widget.computeSize;
+            widget._origDraw = widget.draw;
+            widget.computeSize = () => [0, -4];
+            widget.draw = () => {};
+            widget._isCollapsed = true;
         }
-        widget.type = "hidden";
-        widget.computeSize = () => [0, -4];
     }
 }
 
@@ -662,7 +664,6 @@ app.registerExtension({
                     toggleWidgetVisibility(padColorWidget, usesPad);
                     toggleWidgetVisibility(hexColorWidget, usesPad && pColor === "custom_hex");
 
-                    // invert_alpha_mask は alpha_mask スロットに配線がある時だけ自動表示
                     toggleWidgetVisibility(invertAlphaWidget, hasAlphaMaskConnected());
 
                     for (const w of presetMgrWidgets) {
@@ -684,7 +685,6 @@ app.registerExtension({
                     }
                 }
 
-                // 配線接続・解除時にも invert_alpha_mask の表示を更新
                 const origOnConnectionsChange = this.onConnectionsChange;
                 this.onConnectionsChange = function () {
                     if (origOnConnectionsChange) origOnConnectionsChange.apply(this, arguments);

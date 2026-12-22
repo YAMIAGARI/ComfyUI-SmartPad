@@ -134,16 +134,18 @@ class SmartAspectRatioPad:
                 "pad_position": (["center", "top-left", "top-center", "bottom-center"], {"default": "center"}),
                 "pad_color": (["black", "white", "gray", "edge_average", "custom_hex", "transparent_rgba"], {"default": "black"}),
                 "custom_hex_color": ("STRING", {"default": "000000"}),
+                "invert_alpha_mask": ("BOOLEAN", {"default": True, "label_on": "Invert (LoadImage Style)", "label_off": "Direct (White=Opaque)"}),
                 "crop_box": ("STRING", {"default": ""}),
             },
             "optional": {
+                "alpha_mask": ("MASK",),
                 "ext_width": ("INT", {"forceInput": True}),
                 "ext_height": ("INT", {"forceInput": True}),
             }
         }
 
-    RETURN_TYPES = ("IMAGE", "MASK", "INT", "INT")
-    RETURN_NAMES = ("image", "pad_mask", "final_width", "final_height")
+    RETURN_TYPES = ("IMAGE", "MASK", "MASK", "INT", "INT")
+    RETURN_NAMES = ("image", "pad_mask", "alpha_mask", "final_width", "final_height")
     FUNCTION = "process"
     CATEGORY = "image/transform"
 
@@ -197,7 +199,7 @@ class SmartAspectRatioPad:
         except Exception:
             return (0.0, 0.0, 0.0, 1.0)
 
-    def process(self, image, sizing_mode, target_preset, long_edge, override_width, override_height, divisible_by, fit_mode, resize_method, pad_position, pad_color, custom_hex_color="000000", crop_box="", ext_width=None, ext_height=None):
+    def process(self, image, sizing_mode, target_preset, long_edge, override_width, override_height, divisible_by, fit_mode, resize_method, pad_position, pad_color, custom_hex_color="000000", invert_alpha_mask=True, crop_box="", alpha_mask=None, ext_width=None, ext_height=None):
         B, orig_h, orig_w, C = image.shape
         presets = load_presets()
         preset_w, preset_h = presets.get(target_preset, [0, 0])
@@ -237,6 +239,23 @@ class SmartAspectRatioPad:
         final_h = self._round_up(target_h, divisible_by)
 
         img_bchw = image.permute(0, 3, 1, 2)
+
+        has_external_alpha = alpha_mask is not None
+        if has_external_alpha:
+            m = alpha_mask.to(device=image.device, dtype=image.dtype)
+            if m.dim() == 2:
+                m = m.unsqueeze(0)
+            if m.shape[0] != B:
+                if m.shape[0] == 1:
+                    m = m.expand(B, -1, -1)
+                else:
+                    m = m[:B]
+            if m.shape[1] != orig_h or m.shape[2] != orig_w:
+                m = common_upscale(m.unsqueeze(1), orig_w, orig_h, "bilinear", "disabled").squeeze(1)
+            alpha_plane = (1.0 - m) if invert_alpha_mask else m
+            alpha_plane = alpha_plane.clamp(0.0, 1.0).unsqueeze(1)
+            img_bchw = torch.cat([img_bchw[:, :3, :, :], alpha_plane], dim=1)
+
         parsed_box = self._parse_crop_box(crop_box)
 
         if parsed_box is not None:
@@ -279,14 +298,15 @@ class SmartAspectRatioPad:
         pad_left = self._calc_offset(pad_w, pad_position, "x")
         pad_top = self._calc_offset(pad_h, pad_position, "y")
 
+        curr_c = img_bchw.shape[1]
         r_val, g_val, b_val, a_val = self._parse_hex_color(custom_hex_color)
-        need_alpha = (pad_color == "transparent_rgba") or (pad_color == "custom_hex" and a_val < 1.0) or (C == 4)
+        need_alpha = (pad_color == "transparent_rgba") or (pad_color == "custom_hex" and a_val < 1.0) or (curr_c == 4)
         out_c = 4 if need_alpha else 3
 
-        if C == 3 and out_c == 4:
+        if curr_c == 3 and out_c == 4:
             alpha_ch = torch.ones((B, 1, new_h, new_w), dtype=image.dtype, device=image.device)
             img_bchw = torch.cat([img_bchw, alpha_ch], dim=1)
-        elif C == 4 and out_c == 3:
+        elif curr_c == 4 and out_c == 3:
             img_bchw = img_bchw[:, :3, :, :]
 
         canvas = torch.zeros((B, out_c, final_h, final_w), dtype=image.dtype, device=image.device)
@@ -317,11 +337,16 @@ class SmartAspectRatioPad:
 
         canvas[:, :, pad_top:pad_top + new_h, pad_left:pad_left + new_w] = img_bchw
 
-        mask = torch.ones((B, final_h, final_w), dtype=torch.float32, device=image.device)
-        mask[:, pad_top:pad_top + new_h, pad_left:pad_left + new_w] = 0.0
+        pad_mask = torch.ones((B, final_h, final_w), dtype=torch.float32, device=image.device)
+        pad_mask[:, pad_top:pad_top + new_h, pad_left:pad_left + new_w] = 0.0
+
+        if out_c == 4:
+            out_alpha_mask = (1.0 - canvas[:, 3, :, :]).to(dtype=torch.float32)
+        else:
+            out_alpha_mask = torch.zeros((B, final_h, final_w), dtype=torch.float32, device=image.device)
 
         out_image = canvas.permute(0, 2, 3, 1)
-        return (out_image, mask, final_w, final_h)
+        return (out_image, pad_mask, out_alpha_mask, final_w, final_h)
 
 WEB_DIRECTORY = "./web"
 
