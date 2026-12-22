@@ -1,0 +1,81 @@
+{
+  "SmartAspectRatioPad": {
+    "display_name": "スマート アスペクト比＆余白追加",
+    "inputs": {
+      "image": {
+        "name": "画像"
+      },
+      "sizing_mode": {
+        "name": "サイズ決定モード",
+        "options": {
+          "Exact Resolution": "指定解像度 (Exact Resolution)",
+          "Aspect Ratio + Long Edge": "アスペクト比固定＋長辺指定"
+        }
+      },
+      "target_preset": {
+        "name": "テンプレート (プリセット)"
+      },
+      "long_edge": {
+        "name": "長辺サイズ (0=元画像基準)"
+      },
+      "override_width": {
+        "name": "幅 オーバーライド (px)"
+      },
+      "override_height": {
+        "name": "高さ オーバーライド (px)"
+      },
+      "divisible_by": {
+        "name": "倍数切り上げ"
+      },
+      "fit_mode": {
+        "name": "フィット・切り抜き方法",
+        "options": {
+          "Fit & Pad": "枠内にフィット＋余白 (拡大・縮小)",
+          "Shrink Only & Pad": "縮小のみ＋余白 (原寸維持)",
+          "Crop & Pad": "切り抜き＋余白 (カットダウン)"
+        }
+      },
+      "resize_method": {
+        "name": "リサイズ補間アルゴリズム"
+      },
+      "pad_position": {
+        "name": "画像配置・切り抜き基準",
+        "options": {
+          "center": "中央 (center)",
+          "top-left": "左上 (top-left)",
+          "top-center": "上中央 (top-center)",
+          "bottom-center": "下中央 (bottom-center)"
+        }
+      },
+      "pad_color": {
+        "name": "余白の色",
+        "options": {
+          "black": "黒 (black)",
+          "white": "白 (white)",
+          "gray": "グレー (gray)",
+          "edge_average": "画像の平均色 (edge_average)"
+        }
+      },
+      "ext_width": {
+        "name": "外部入力: 幅 (INT)"
+      },
+      "ext_height": {
+        "name": "外部入力: 高さ (INT)"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "画像"
+      },
+      "1": {
+        "name": "余白マスク"
+      },
+      "2": {
+        "name": "出力幅"
+      },
+      "3": {
+        "name": "出力高さ"
+      }
+    }
+  }
+}
