@@ -54,8 +54,13 @@
           "black": "黒 (black)",
           "white": "白 (white)",
           "gray": "グレー (gray)",
-          "edge_average": "画像の平均色 (edge_average)"
+          "edge_average": "画像の平均色 (edge_average)",
+          "custom_hex": "カラーコード指定 (HEX / RGBA)",
+          "transparent_rgba": "透明・アルファチャンネル (RGBA)"
         }
+      },
+      "custom_hex_color": {
+        "name": "カラーコード (#自動付与 / RRGGBB)"
       },
       "crop_box": {
         "name": "クロップ座標JSON (GUI自動設定)"

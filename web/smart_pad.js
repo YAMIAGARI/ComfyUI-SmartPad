@@ -4,6 +4,8 @@ import { api } from "../../scripts/api.js";
 const I18N = {
     ja: {
         openCropBtn: "🖼️ ビジュアルクロップ＆プレビュー編集",
+        presetMgrToggleClosed: "▶ プリセット管理・ソート (開く)",
+        presetMgrToggleOpen: "▼ プリセット管理・ソート (閉じる)",
         addBtn: "+ オーバーライド値をプリセット保存",
         delBtn: "- 選択中のプリセットを削除",
         upBtn: "↑ 選択プリセットを上へ移動",
@@ -30,6 +32,8 @@ const I18N = {
     },
     en: {
         openCropBtn: "🖼️ Visual Crop & Preview Editor",
+        presetMgrToggleClosed: "▶ Preset Manager & Sort (Expand)",
+        presetMgrToggleOpen: "▼ Preset Manager & Sort (Collapse)",
         addBtn: "+ Save Override as Preset",
         delBtn: "- Delete Selected Preset",
         upBtn: "↑ Move Selected Preset Up",
@@ -63,6 +67,25 @@ function getLocaleKey() {
 
 function getTexts() {
     return I18N[getLocaleKey()];
+}
+
+function toggleWidgetVisibility(widget, visible) {
+    if (!widget) return;
+    if (visible) {
+        if (widget._origType) {
+            widget.type = widget._origType;
+            widget.computeSize = widget._origComputeSize;
+            delete widget._origType;
+            delete widget._origComputeSize;
+        }
+    } else {
+        if (!widget._origType) {
+            widget._origType = widget.type;
+            widget._origComputeSize = widget.computeSize;
+        }
+        widget.type = "hidden";
+        widget.computeSize = () => [0, -4];
+    }
 }
 
 function findUpstreamImageUrl(node) {
@@ -116,7 +139,7 @@ async function getTargetAspect(node, presetMap) {
     return null;
 }
 
-function openVisualCropModal(node, presetMap) {
+function openVisualCropModal(node, presetMap, onApplied) {
     const t = getTexts();
     const imgUrl = findUpstreamImageUrl(node);
     if (!imgUrl) {
@@ -338,11 +361,11 @@ function openVisualCropModal(node, presetMap) {
             };
             if (cropWidget) cropWidget.value = JSON.stringify(norm);
             if (fitWidget) fitWidget.value = "Visual Crop (Resize to Target)";
+            if (onApplied) onApplied();
             node.setDirtyCanvas(true, true);
             closeModal();
         };
 
-        // キーボード矢印キーによる微調整（元画像実ピクセル基準で1px / Shift時10px移動）
         const onKeyDown = (e) => {
             const stepRealPx = e.shiftKey ? 10 : 1;
             const stepX = (stepRealPx / img.width) * cw;
@@ -429,6 +452,7 @@ function openVisualCropModal(node, presetMap) {
             if (fitWidget && fitWidget.value === "Visual Crop (Resize to Target)") {
                 fitWidget.value = "Fit & Pad";
             }
+            if (onApplied) onApplied();
             node.setDirtyCanvas(true, true);
             closeModal();
         };
@@ -468,11 +492,36 @@ app.registerExtension({
                 const r = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
                 let currentLang = getLocaleKey();
                 const t = I18N[currentLang];
+                let presetMgrExpanded = false;
 
+                const sizingModeWidget = this.widgets.find((w) => w.name === "sizing_mode");
                 const presetWidget = this.widgets.find((w) => w.name === "target_preset");
+                const longEdgeWidget = this.widgets.find((w) => w.name === "long_edge");
                 const widthWidget = this.widgets.find((w) => w.name === "override_width");
                 const heightWidget = this.widgets.find((w) => w.name === "override_height");
+                const fitModeWidget = this.widgets.find((w) => w.name === "fit_mode");
+                const resizeMethodWidget = this.widgets.find((w) => w.name === "resize_method");
+                const padPosWidget = this.widgets.find((w) => w.name === "pad_position");
+                const padColorWidget = this.widgets.find((w) => w.name === "pad_color");
+                const hexColorWidget = this.widgets.find((w) => w.name === "custom_hex_color");
+                const cropBoxWidget = this.widgets.find((w) => w.name === "crop_box");
 
+                // crop_box は内部JSON用なのでノード上では常に非表示にしてスッキリさせる
+                toggleWidgetVisibility(cropBoxWidget, false);
+
+                // HEX入力時は先頭の # を自動除去して16進英数字のみ整形（Python側で # を自動付与扱い）
+                if (hexColorWidget) {
+                    const origHexCb = hexColorWidget.callback;
+                    hexColorWidget.callback = function (val) {
+                        const cleaned = String(val || "").replace(/^#+/, "").replace(/[^0-9a-fA-F]/g, "").slice(0, 8);
+                        if (hexColorWidget.value !== cleaned) {
+                            hexColorWidget.value = cleaned;
+                        }
+                        if (origHexCb) origHexCb.apply(this, arguments);
+                    };
+                }
+
+                // 0. ビジュアルクロップエディタ起動ボタン
                 const openCropBtn = this.addWidget("button", t.openCropBtn, null, async () => {
                     try {
                         const res = await api.fetchApi("/smartpad/get_presets");
@@ -481,9 +530,18 @@ app.registerExtension({
                             presetMap = data.presets || presetMap;
                         }
                     } catch {}
-                    openVisualCropModal(this, presetMap);
+                    openVisualCropModal(this, presetMap, () => refreshDynamicWidgets());
                 });
 
+                // プリセット管理折りたたみトグル
+                const toggleMgrBtn = this.addWidget("button", t.presetMgrToggleClosed, null, () => {
+                    presetMgrExpanded = !presetMgrExpanded;
+                    const currT = getTexts();
+                    toggleMgrBtn.name = presetMgrExpanded ? currT.presetMgrToggleOpen : currT.presetMgrToggleClosed;
+                    refreshDynamicWidgets();
+                });
+
+                // 1. プリセット追加ボタン
                 const addBtn = this.addWidget("button", t.addBtn, null, async () => {
                     const currentT = getTexts();
                     const w = widthWidget.value;
@@ -513,6 +571,7 @@ app.registerExtension({
                     }
                 });
 
+                // 2. プリセット削除ボタン
                 const delBtn = this.addWidget("button", t.delBtn, null, async () => {
                     const currentT = getTexts();
                     const current = presetWidget.value;
@@ -537,6 +596,7 @@ app.registerExtension({
                     }
                 });
 
+                // 3. 手動移動ボタン
                 const movePreset = async (direction) => {
                     const current = presetWidget.value;
                     if (current === "Custom (Use Override)") return;
@@ -559,6 +619,7 @@ app.registerExtension({
                 const upBtn = this.addWidget("button", t.upBtn, null, () => movePreset("up"));
                 const downBtn = this.addWidget("button", t.downBtn, null, () => movePreset("down"));
 
+                // 4. 一括ソート基準 & 実行ボタン
                 const sortCombo = this.addWidget("combo", t.sortModeLabel, t.sortOptions[0], () => {}, {
                     values: t.sortOptions
                 });
@@ -587,6 +648,61 @@ app.registerExtension({
                     }
                 });
 
+                const presetMgrWidgets = [addBtn, delBtn, upBtn, downBtn, sortCombo, sortBtn];
+
+                // 選択中の設定に応じて必要なウィジェットだけを表示する関数
+                const refreshDynamicWidgets = () => {
+                    const sMode = sizingModeWidget?.value;
+                    const fMode = fitModeWidget?.value;
+                    const pColor = padColorWidget?.value;
+
+                    // 1. long_edge は "Aspect Ratio + Long Edge" の時だけ表示
+                    toggleWidgetVisibility(longEdgeWidget, sMode === "Aspect Ratio + Long Edge");
+
+                    // 2. resize_method は "Crop & Pad"（リサイズしないモード）以外の時だけ表示
+                    toggleWidgetVisibility(resizeMethodWidget, fMode !== "Crop & Pad");
+
+                    // 3. Visual Crop モード時は余白が出ないため pad_position / pad_color / hex を隠す
+                    const usesPad = fMode !== "Visual Crop (Resize to Target)";
+                    toggleWidgetVisibility(padPosWidget, usesPad);
+                    toggleWidgetVisibility(padColorWidget, usesPad);
+
+                    // 4. custom_hex_color は余白あり かつ pad_color == "custom_hex" の時だけ表示
+                    toggleWidgetVisibility(hexColorWidget, usesPad && pColor === "custom_hex");
+
+                    // 5. プリセット管理ボタン群はトグル展開時のみ表示
+                    for (const w of presetMgrWidgets) {
+                        toggleWidgetVisibility(w, presetMgrExpanded);
+                    }
+
+                    // ノードの高さを内容に合わせて自動リサイズ
+                    const minSize = this.computeSize();
+                    this.setSize([Math.max(this.size[0], minSize[0]), minSize[1]]);
+                    this.setDirtyCanvas(true, true);
+                };
+
+                // 各プルダウン変更時に表示を即時更新
+                for (const w of [sizingModeWidget, fitModeWidget, padColorWidget]) {
+                    if (w) {
+                        const origCb = w.callback;
+                        w.callback = function () {
+                            if (origCb) origCb.apply(this, arguments);
+                            refreshDynamicWidgets();
+                        };
+                    }
+                }
+
+                // ワークフロー読み込み時（configure）にも表示状態を同期
+                const origConfigure = this.onConfigure;
+                this.onConfigure = function () {
+                    if (origConfigure) origConfigure.apply(this, arguments);
+                    setTimeout(() => refreshDynamicWidgets(), 0);
+                };
+
+                // 初回作成時の表示反映
+                setTimeout(() => refreshDynamicWidgets(), 0);
+
+                // 言語設定変更時のUIラベル動的追従
                 const onDrawForeground = this.onDrawForeground;
                 this.onDrawForeground = function () {
                     const newLang = getLocaleKey();
@@ -596,6 +712,7 @@ app.registerExtension({
                         const sortIdx = Math.max(0, prevT.sortOptions.indexOf(sortCombo.value));
 
                         openCropBtn.name = nextT.openCropBtn;
+                        toggleMgrBtn.name = presetMgrExpanded ? nextT.presetMgrToggleOpen : nextT.presetMgrToggleClosed;
                         addBtn.name = nextT.addBtn;
                         delBtn.name = nextT.delBtn;
                         upBtn.name = nextT.upBtn;

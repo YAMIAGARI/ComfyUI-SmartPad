@@ -8,17 +8,18 @@ from comfy.utils import common_upscale
 
 NODE_DIR = os.path.dirname(os.path.abspath(__file__))
 PRESETS_FILE = os.path.join(NODE_DIR, "presets.json")
+FIXED_FIRST_KEY = "Custom (Use Override)"
 
 DEFAULT_PRESETS = {
-    "Custom (Use Override)":,
-    "1:1 Square (1024x1024)":,
-    "16:9 Landscape (1280x720)":,
-    "9:16 Portrait (720x1280)":,
-    "4:3 Landscape (1152x864)":,
-    "3:4 Portrait (864x1152)":,
-    "3:2 Landscape (1216x832)":,
-    "2:3 Portrait (832x1216)":,
-    "21:9 Ultrawide (1536x640)":,
+    FIXED_FIRST_KEY: [0, 0],
+    "1:1 Square (1024x1024)": [1024, 1024],
+    "16:9 Landscape (1280x720)": [1280, 720],
+    "9:16 Portrait (720x1280)": [720, 1280],
+    "4:3 Landscape (1152x864)": [1152, 864],
+    "3:4 Portrait (864x1152)": [864, 1152],
+    "3:2 Landscape (1216x832)": [1216, 832],
+    "2:3 Portrait (832x1216)": [832, 1216],
+    "21:9 Ultrawide (1536x640)": [1536, 640],
 }
 
 def load_presets():
@@ -28,8 +29,8 @@ def load_presets():
     try:
         with open(PRESETS_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            if "Custom (Use Override)" not in data:
-                data = {"Custom (Use Override)":, **data}
+            if FIXED_FIRST_KEY not in data:
+                data = {FIXED_FIRST_KEY: [0, 0], **data}
             return data
     except Exception:
         return DEFAULT_PRESETS.copy()
@@ -37,6 +38,11 @@ def load_presets():
 def save_presets(presets):
     with open(PRESETS_FILE, "w", encoding="utf-8") as f:
         json.dump(presets, f, indent=2, ensure_ascii=False)
+
+@PromptServer.instance.routes.get("/smartpad/get_presets")
+async def get_presets_api(request):
+    presets = load_presets()
+    return web.json_response({"status": "ok", "presets": presets})
 
 @PromptServer.instance.routes.post("/smartpad/add_preset")
 async def add_preset(request):
@@ -46,42 +52,89 @@ async def add_preset(request):
     height = int(data.get("height", 0))
     if not name or width <= 0 or height <= 0:
         return web.json_response({"status": "error", "message": "Invalid input"}, status=400)
-    
+
     presets = load_presets()
     presets[name] = [width, height]
     save_presets(presets)
-    return web.json_response({"status": "ok", "presets": list(presets.keys())})
+    return web.json_response({"status": "ok", "presets": list(presets.keys()), "preset_map": presets})
 
 @PromptServer.instance.routes.post("/smartpad/delete_preset")
 async def delete_preset(request):
     data = await request.json()
     name = data.get("name", "")
-    if name == "Custom (Use Override)":
+    if name == FIXED_FIRST_KEY:
         return web.json_response({"status": "error", "message": "Cannot delete default item"}, status=400)
-    
+
     presets = load_presets()
     if name in presets:
         del presets[name]
         save_presets(presets)
-    return web.json_response({"status": "ok", "presets": list(presets.keys())})
+    return web.json_response({"status": "ok", "presets": list(presets.keys()), "preset_map": presets})
+
+@PromptServer.instance.routes.post("/smartpad/move_preset")
+async def move_preset(request):
+    data = await request.json()
+    name = data.get("name", "")
+    direction = data.get("direction", "")
+
+    presets = load_presets()
+    keys = list(presets.keys())
+    if name not in keys or name == FIXED_FIRST_KEY:
+        return web.json_response({"status": "ok", "presets": keys, "preset_map": presets})
+
+    idx = keys.index(name)
+    if direction == "up" and idx > 1:
+        keys[idx], keys[idx - 1] = keys[idx - 1], keys[idx]
+    elif direction == "down" and idx < len(keys) - 1:
+        keys[idx], keys[idx + 1] = keys[idx + 1], keys[idx]
+
+    new_presets = {k: presets[k] for k in keys}
+    save_presets(new_presets)
+    return web.json_response({"status": "ok", "presets": keys, "preset_map": new_presets})
+
+@PromptServer.instance.routes.post("/smartpad/sort_presets")
+async def sort_presets(request):
+    data = await request.json()
+    mode = data.get("mode", "wh")
+
+    presets = load_presets()
+    items = [(k, v) for k, v in presets.items() if k != FIXED_FIRST_KEY]
+
+    if mode == "wh":
+        items.sort(key=lambda x: (x[1][0], x[1][1]), reverse=True)
+    elif mode == "aspect":
+        items.sort(key=lambda x: ((x[1][0] / x[1][1]) if x[1][1] > 0 else 0, x[1][0]), reverse=True)
+    elif mode == "name":
+        items.sort(key=lambda x: x[0].lower())
+
+    new_presets = {FIXED_FIRST_KEY: presets.get(FIXED_FIRST_KEY, [0, 0])}
+    for k, v in items:
+        new_presets[k] = v
+
+    save_presets(new_presets)
+    return web.json_response({"status": "ok", "presets": list(new_presets.keys()), "preset_map": new_presets})
 
 class SmartAspectRatioPad:
     @classmethod
     def INPUT_TYPES(cls):
         presets = load_presets()
+        keys = list(presets.keys())
+        default_preset = "16:9 Landscape (1280x720)" if "16:9 Landscape (1280x720)" in presets else keys[0]
         return {
             "required": {
                 "image": ("IMAGE",),
                 "sizing_mode": (["Exact Resolution", "Aspect Ratio + Long Edge"], {"default": "Exact Resolution"}),
-                "target_preset": (list(presets.keys()), {"default": "16:9 Landscape (1280x720)" if "16:9 Landscape (1280x720)" in presets else list(presets.keys())[0]}),
+                "target_preset": (keys, {"default": default_preset}),
                 "long_edge": ("INT", {"default": 1024, "min": 0, "max": 8192, "step": 8}),
                 "override_width": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
                 "override_height": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 1}),
                 "divisible_by": ([1, 8, 16, 32, 64], {"default": 16}),
-                "fit_mode": (["Fit & Pad", "Shrink Only & Pad", "Crop & Pad"], {"default": "Fit & Pad"}),
+                "fit_mode": (["Fit & Pad", "Shrink Only & Pad", "Crop & Pad", "Visual Crop (Resize to Target)"], {"default": "Fit & Pad"}),
                 "resize_method": (["lanczos", "bicubic", "area", "bilinear", "nearest-exact"], {"default": "lanczos"}),
                 "pad_position": (["center", "top-left", "top-center", "bottom-center"], {"default": "center"}),
-                "pad_color": (["black", "white", "gray", "edge_average"], {"default": "black"}),
+                "pad_color": (["black", "white", "gray", "edge_average", "custom_hex", "transparent_rgba"], {"default": "black"}),
+                "custom_hex_color": ("STRING", {"default": "000000"}),
+                "crop_box": ("STRING", {"default": ""}),
             },
             "optional": {
                 "ext_width": ("INT", {"forceInput": True}),
@@ -110,11 +163,45 @@ class SmartAspectRatioPad:
             return (diff // 2) if axis == "x" else diff
         return diff // 2
 
-    def process(self, image, sizing_mode, target_preset, long_edge, override_width, override_height, divisible_by, fit_mode, resize_method, pad_position, pad_color, ext_width=None, ext_height=None):
+    def _parse_crop_box(self, crop_box_str):
+        if not crop_box_str or not crop_box_str.strip():
+            return None
+        try:
+            data = json.loads(crop_box_str)
+            x = float(data.get("x", 0.0))
+            y = float(data.get("y", 0.0))
+            w = float(data.get("w", 1.0))
+            h = float(data.get("h", 1.0))
+            if w <= 0.0 or h <= 0.0:
+                return None
+            return (x, y, w, h)
+        except Exception:
+            return None
+
+    def _parse_hex_color(self, hex_str):
+        s = (hex_str or "").strip().lstrip("#")
+        if len(s) == 3:
+            s = "".join([c * 2 for c in s]) + "ff"
+        elif len(s) == 4:
+            s = "".join([c * 2 for c in s])
+        elif len(s) == 6:
+            s = s + "ff"
+        elif len(s) != 8:
+            return (0.0, 0.0, 0.0, 1.0)
+        try:
+            r = int(s[0:2], 16) / 255.0
+            g = int(s[2:4], 16) / 255.0
+            b = int(s[4:6], 16) / 255.0
+            a = int(s[6:8], 16) / 255.0
+            return (r, g, b, a)
+        except Exception:
+            return (0.0, 0.0, 0.0, 1.0)
+
+    def process(self, image, sizing_mode, target_preset, long_edge, override_width, override_height, divisible_by, fit_mode, resize_method, pad_position, pad_color, custom_hex_color="000000", crop_box="", ext_width=None, ext_height=None):
         B, orig_h, orig_w, C = image.shape
         presets = load_presets()
         preset_w, preset_h = presets.get(target_preset, [0, 0])
-        
+
         ref_w = preset_w
         ref_h = preset_h
 
@@ -150,8 +237,22 @@ class SmartAspectRatioPad:
         final_h = self._round_up(target_h, divisible_by)
 
         img_bchw = image.permute(0, 3, 1, 2)
+        parsed_box = self._parse_crop_box(crop_box)
 
-        if fit_mode == "Fit & Pad":
+        if parsed_box is not None:
+            nx, ny, nw, nh = parsed_box
+            cx = max(0, min(orig_w - 1, int(round(nx * orig_w))))
+            cy = max(0, min(orig_h - 1, int(round(ny * orig_h))))
+            cw = max(1, min(orig_w - cx, int(round(nw * orig_w))))
+            ch = max(1, min(orig_h - cy, int(round(nh * orig_h))))
+            img_bchw = img_bchw[:, :, cy:cy + ch, cx:cx + cw]
+            orig_w, orig_h = cw, ch
+
+        if fit_mode == "Visual Crop (Resize to Target)":
+            if orig_w != final_w or orig_h != final_h:
+                img_bchw = common_upscale(img_bchw, final_w, final_h, resize_method, "disabled")
+            new_w, new_h = final_w, final_h
+        elif fit_mode == "Fit & Pad":
             scale = min(final_w / orig_w, final_h / orig_h)
             new_w = max(1, int(round(orig_w * scale)))
             new_h = max(1, int(round(orig_h * scale)))
@@ -178,15 +279,41 @@ class SmartAspectRatioPad:
         pad_left = self._calc_offset(pad_w, pad_position, "x")
         pad_top = self._calc_offset(pad_h, pad_position, "y")
 
+        r_val, g_val, b_val, a_val = self._parse_hex_color(custom_hex_color)
+        need_alpha = (pad_color == "transparent_rgba") or (pad_color == "custom_hex" and a_val < 1.0) or (C == 4)
+        out_c = 4 if need_alpha else 3
+
+        if C == 3 and out_c == 4:
+            alpha_ch = torch.ones((B, 1, new_h, new_w), dtype=image.dtype, device=image.device)
+            img_bchw = torch.cat([img_bchw, alpha_ch], dim=1)
+        elif C == 4 and out_c == 3:
+            img_bchw = img_bchw[:, :3, :, :]
+
+        canvas = torch.zeros((B, out_c, final_h, final_w), dtype=image.dtype, device=image.device)
         if pad_color == "black":
-            canvas = torch.zeros((B, C, final_h, final_w), dtype=image.dtype, device=image.device)
+            if out_c == 4:
+                canvas[:, 3, :, :] = 1.0
         elif pad_color == "white":
-            canvas = torch.ones((B, C, final_h, final_w), dtype=image.dtype, device=image.device)
+            canvas[:, :3, :, :] = 1.0
+            if out_c == 4:
+                canvas[:, 3, :, :] = 1.0
         elif pad_color == "gray":
-            canvas = torch.full((B, C, final_h, final_w), 0.5, dtype=image.dtype, device=image.device)
+            canvas[:, :3, :, :] = 0.5
+            if out_c == 4:
+                canvas[:, 3, :, :] = 1.0
         elif pad_color == "edge_average":
-            avg_color = img_bchw.mean(dim=(2, 3), keepdim=True)
-            canvas = avg_color.expand(B, C, final_h, final_w).clone()
+            avg_color = img_bchw[:, :3, :, :].mean(dim=(2, 3), keepdim=True)
+            canvas[:, :3, :, :] = avg_color.expand(B, 3, final_h, final_w)
+            if out_c == 4:
+                canvas[:, 3, :, :] = 1.0
+        elif pad_color == "custom_hex":
+            canvas[:, 0, :, :] = r_val
+            canvas[:, 1, :, :] = g_val
+            canvas[:, 2, :, :] = b_val
+            if out_c == 4:
+                canvas[:, 3, :, :] = a_val
+        elif pad_color == "transparent_rgba":
+            pass
 
         canvas[:, :, pad_top:pad_top + new_h, pad_left:pad_left + new_w] = img_bchw
 
