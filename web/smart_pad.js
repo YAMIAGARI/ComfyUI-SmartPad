@@ -69,20 +69,27 @@ function getTexts() {
     return I18N[getLocaleKey()];
 }
 
+// Nodes 2.0 (Vue) と従来 LiteGraph の両方で確実にウィジェットを非表示にする
 function toggleWidgetVisibility(widget, visible) {
     if (!widget) return;
     if (visible) {
         if (widget._isCollapsed) {
+            if (widget._origType !== undefined) widget.type = widget._origType;
             widget.computeSize = widget._origComputeSize;
             widget.draw = widget._origDraw;
+            widget.hidden = false;
+            delete widget._origType;
             delete widget._origComputeSize;
             delete widget._origDraw;
             delete widget._isCollapsed;
         }
     } else {
         if (!widget._isCollapsed) {
+            widget._origType = widget.type;
             widget._origComputeSize = widget.computeSize;
             widget._origDraw = widget.draw;
+            widget.hidden = true;
+            widget.type = "hidden";
             widget.computeSize = () => [0, -4];
             widget.draw = () => {};
             widget._isCollapsed = true;
