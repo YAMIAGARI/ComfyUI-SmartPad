@@ -3,6 +3,7 @@ import { api } from "../../scripts/api.js";
 
 const I18N = {
     ja: {
+        openCropBtn: "🖼️ ビジュアルクロップ＆プレビュー編集",
         addBtn: "+ オーバーライド値をプリセット保存",
         delBtn: "- 選択中のプリセットを削除",
         upBtn: "↑ 選択プリセットを上へ移動",
@@ -18,8 +19,17 @@ const I18N = {
         promptName: "新しいプリセット名を入力してください:",
         errDefault: "デフォルト項目は削除できません。",
         confirmDel: (name) => `プリセット「${name}」を削除しますか？`,
+        modalTitle: "ビジュアルクロップ＆マスクエディタ",
+        modalHint: "ドラッグ移動 / 四隅で拡縮（アス比固定） / 矢印キー: 1px微調整 (Shift+矢印: 10px) / Enter: 適用 / Esc: 閉じる",
+        modalNoImg: "接続された上流ノードから画像プレビューが見つかりません。先に LoadImage 等を接続するか、一度ワークフローを実行してください。",
+        modalApply: "適用 (Visual Crop モードに設定)",
+        modalCenterReset: "枠を初期位置(中央最大)に戻す",
+        modalReset: "クロップ解除して閉じる",
+        modalCancel: "キャンセル",
+        modalInfo: (w, h, cw, ch, ratio) => `元画像: ${w}x${h} px | 選択範囲: ${cw}x${ch} px | 目標アス比: ${ratio}`
     },
     en: {
+        openCropBtn: "🖼️ Visual Crop & Preview Editor",
         addBtn: "+ Save Override as Preset",
         delBtn: "- Delete Selected Preset",
         upBtn: "↑ Move Selected Preset Up",
@@ -35,6 +45,14 @@ const I18N = {
         promptName: "Enter a name for the new preset:",
         errDefault: "Cannot delete the default preset item.",
         confirmDel: (name) => `Delete preset "${name}"?`,
+        modalTitle: "Visual Crop & Mask Editor",
+        modalHint: "Drag to move / Drag corners to resize (Aspect Locked) / Arrow Keys: 1px nudge (Shift+Arrow: 10px) / Enter: Apply / Esc: Close",
+        modalNoImg: "No preview image found from connected upstream node. Connect a LoadImage node or run the queue once first.",
+        modalApply: "Apply (Set Visual Crop Mode)",
+        modalCenterReset: "Reset Box to Center",
+        modalReset: "Clear Crop & Close",
+        modalCancel: "Cancel",
+        modalInfo: (w, h, cw, ch, ratio) => `Source: ${w}x${h} px | Crop: ${cw}x${ch} px | Target Ratio: ${ratio}`
     }
 };
 
@@ -47,10 +65,404 @@ function getTexts() {
     return I18N[getLocaleKey()];
 }
 
+function findUpstreamImageUrl(node) {
+    const visited = new Set();
+    const search = (curr) => {
+        if (!curr || visited.has(curr.id)) return null;
+        visited.add(curr.id);
+
+        if (curr.imgs && curr.imgs.length > 0 && curr.imgs[0].src) {
+            return curr.imgs[0].src;
+        }
+        if (curr.widgets) {
+            const imgW = curr.widgets.find((w) => w.name === "image" && typeof w.value === "string");
+            if (imgW && imgW.value) {
+                const params = new URLSearchParams({ filename: imgW.value, type: "input" });
+                return api.apiURL(`/view?${params.toString()}`);
+            }
+        }
+        if (curr.inputs) {
+            for (const inp of curr.inputs) {
+                if (inp.link != null) {
+                    const linkInfo = app.graph.links[inp.link];
+                    if (linkInfo) {
+                        const originNode = app.graph.getNodeById(linkInfo.origin_id);
+                        const found = search(originNode);
+                        if (found) return found;
+                    }
+                }
+            }
+        }
+        return null;
+    };
+    return search(node);
+}
+
+async function getTargetAspect(node, presetMap) {
+    const presetW = node.widgets.find((w) => w.name === "target_preset");
+    const owW = node.widgets.find((w) => w.name === "override_width");
+    const ohW = node.widgets.find((w) => w.name === "override_height");
+
+    let rw = 0, rh = 0;
+    if (presetW && presetMap[presetW.value]) {
+        [rw, rh] = presetMap[presetW.value];
+    }
+    if (owW && owW.value > 0) rw = owW.value;
+    if (ohW && ohW.value > 0) rh = ohW.value;
+
+    if (rw > 0 && rh > 0) {
+        return { ratio: rw / rh, label: `${rw}:${rh}` };
+    }
+    return null;
+}
+
+function openVisualCropModal(node, presetMap) {
+    const t = getTexts();
+    const imgUrl = findUpstreamImageUrl(node);
+    if (!imgUrl) {
+        alert(t.modalNoImg);
+        return;
+    }
+
+    const cropWidget = node.widgets.find((w) => w.name === "crop_box");
+    const fitWidget = node.widgets.find((w) => w.name === "fit_mode");
+
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = async () => {
+        const aspectInfo = await getTargetAspect(node, presetMap);
+        const targetAspect = aspectInfo ? aspectInfo.ratio : (img.width / img.height);
+        const ratioLabel = aspectInfo ? aspectInfo.label : `${img.width}:${img.height}`;
+
+        const overlay = document.createElement("div");
+        Object.assign(overlay.style, {
+            position: "fixed", inset: "0", backgroundColor: "rgba(0,0,0,0.82)",
+            zIndex: "10000", display: "flex", flexDirection: "column",
+            alignItems: "center", justifyContent: "center", fontFamily: "sans-serif", color: "#eee"
+        });
+
+        const panel = document.createElement("div");
+        Object.assign(panel.style, {
+            backgroundColor: "#1e1e1e", border: "1px solid #444", borderRadius: "8px",
+            padding: "16px", maxWidth: "92vw", maxHeight: "92vh", display: "flex",
+            flexDirection: "column", gap: "10px", boxShadow: "0 10px 30px rgba(0,0,0,0.6)"
+        });
+
+        const header = document.createElement("div");
+        header.innerHTML = `<div style="font-size:16px;font-weight:bold;">${t.modalTitle}</div>
+                            <div style="font-size:12px;color:#aaa;margin-top:2px;">${t.modalHint}</div>`;
+
+        const infoBar = document.createElement("div");
+        Object.assign(infoBar.style, {
+            fontSize: "12px", backgroundColor: "#2a2a2a", padding: "6px 10px",
+            borderRadius: "4px", color: "#8be9fd"
+        });
+
+        const maxW = Math.min(window.innerWidth * 0.85, 1100);
+        const maxH = Math.min(window.innerHeight * 0.68, 750);
+        const scale = Math.min(maxW / img.width, maxH / img.height, 1.0);
+        const cw = Math.round(img.width * scale);
+        const ch = Math.round(img.height * scale);
+
+        const canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        Object.assign(canvas.style, {
+            border: "1px solid #555", cursor: "crosshair", alignSelf: "center", backgroundColor: "#111"
+        });
+        const ctx = canvas.getContext("2d");
+
+        let box = { x: 0, y: 0, w: cw, h: ch };
+
+        const initDefaultBox = () => {
+            if (cw / ch > targetAspect) {
+                box.h = ch;
+                box.w = ch * targetAspect;
+                box.x = (cw - box.w) / 2;
+                box.y = 0;
+            } else {
+                box.w = cw;
+                box.h = cw / targetAspect;
+                box.x = 0;
+                box.y = (ch - box.h) / 2;
+            }
+        };
+
+        if (cropWidget && cropWidget.value) {
+            try {
+                const parsed = JSON.parse(cropWidget.value);
+                if (parsed.w > 0 && parsed.h > 0) {
+                    box.x = parsed.x * cw;
+                    box.y = parsed.y * ch;
+                    box.w = parsed.w * cw;
+                    box.h = parsed.h * ch;
+                } else {
+                    initDefaultBox();
+                }
+            } catch {
+                initDefaultBox();
+            }
+        } else {
+            initDefaultBox();
+        }
+
+        const clampBox = () => {
+            if (box.w > cw) { box.w = cw; box.h = box.w / targetAspect; }
+            if (box.h > ch) { box.h = ch; box.w = box.h * targetAspect; }
+            if (box.w < 20) { box.w = 20; box.h = box.w / targetAspect; }
+            if (box.h < 20) { box.h = 20; box.w = box.h * targetAspect; }
+            box.x = Math.max(0, Math.min(cw - box.w, box.x));
+            box.y = Math.max(0, Math.min(ch - box.h, box.y));
+        };
+        clampBox();
+
+        const HANDLE_SIZE = 10;
+        const draw = () => {
+            ctx.clearRect(0, 0, cw, ch);
+            ctx.drawImage(img, 0, 0, cw, ch);
+
+            ctx.fillStyle = "rgba(0, 0, 0, 0.62)";
+            ctx.fillRect(0, 0, cw, box.y);
+            ctx.fillRect(0, box.y + box.h, cw, ch - (box.y + box.h));
+            ctx.fillRect(0, box.y, box.x, box.h);
+            ctx.fillRect(box.x + box.w, box.y, cw - (box.x + box.w), box.h);
+
+            ctx.strokeStyle = "#00e5ff";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(box.x, box.y, box.w, box.h);
+
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(box.x + box.w / 3, box.y);
+            ctx.lineTo(box.x + box.w / 3, box.y + box.h);
+            ctx.moveTo(box.x + (box.w * 2) / 3, box.y);
+            ctx.lineTo(box.x + (box.w * 2) / 3, box.y + box.h);
+            ctx.moveTo(box.x, box.y + box.h / 3);
+            ctx.lineTo(box.x + box.w, box.y + box.h / 3);
+            ctx.moveTo(box.x, box.y + (box.h * 2) / 3);
+            ctx.lineTo(box.x + box.w, box.y + (box.h * 2) / 3);
+            ctx.stroke();
+
+            ctx.fillStyle = "#00e5ff";
+            const corners = [
+                [box.x, box.y],
+                [box.x + box.w, box.y],
+                [box.x, box.y + box.h],
+                [box.x + box.w, box.y + box.h]
+            ];
+            for (const [cx, cy] of corners) {
+                ctx.fillRect(cx - HANDLE_SIZE / 2, cy - HANDLE_SIZE / 2, HANDLE_SIZE, HANDLE_SIZE);
+            }
+
+            const realW = Math.round((box.w / cw) * img.width);
+            const realH = Math.round((box.h / ch) * img.height);
+            infoBar.textContent = t.modalInfo(img.width, img.height, realW, realH, ratioLabel);
+        };
+
+        let dragMode = null;
+        let startMouse = { x: 0, y: 0 };
+        let startBox = { ...box };
+
+        const hitTest = (mx, my) => {
+            const hit = (hx, hy) => Math.abs(mx - hx) <= HANDLE_SIZE && Math.abs(my - hy) <= HANDLE_SIZE;
+            if (hit(box.x, box.y)) return "tl";
+            if (hit(box.x + box.w, box.y)) return "tr";
+            if (hit(box.x, box.y + box.h)) return "bl";
+            if (hit(box.x + box.w, box.y + box.h)) return "br";
+            if (mx >= box.x && mx <= box.x + box.w && my >= box.y && my <= box.y + box.h) return "move";
+            return null;
+        };
+
+        canvas.addEventListener("mousedown", (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            dragMode = hitTest(mx, my);
+            startMouse = { x: mx, y: my };
+            startBox = { ...box };
+        });
+
+        const onMouseMove = (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+
+            if (!dragMode) {
+                const hover = hitTest(mx, my);
+                canvas.style.cursor = hover === "move" ? "move" : (hover ? "nwse-resize" : "default");
+                return;
+            }
+
+            const dx = mx - startMouse.x;
+            const dy = my - startMouse.y;
+
+            if (dragMode === "move") {
+                box.x = startBox.x + dx;
+                box.y = startBox.y + dy;
+            } else if (dragMode === "br") {
+                const newW = Math.max(20, startBox.w + dx);
+                box.w = newW;
+                box.h = newW / targetAspect;
+            } else if (dragMode === "bl") {
+                const newW = Math.max(20, startBox.w - dx);
+                box.w = newW;
+                box.h = newW / targetAspect;
+                box.x = startBox.x + (startBox.w - box.w);
+            } else if (dragMode === "tr") {
+                const newW = Math.max(20, startBox.w + dx);
+                box.w = newW;
+                box.h = newW / targetAspect;
+                box.y = startBox.y + (startBox.h - box.h);
+            } else if (dragMode === "tl") {
+                const newW = Math.max(20, startBox.w - dx);
+                box.w = newW;
+                box.h = newW / targetAspect;
+                box.x = startBox.x + (startBox.w - box.w);
+                box.y = startBox.y + (startBox.h - box.h);
+            }
+            clampBox();
+            draw();
+        };
+
+        const onMouseUp = () => {
+            dragMode = null;
+        };
+
+        const applyCropAndClose = () => {
+            const norm = {
+                x: Number((box.x / cw).toFixed(6)),
+                y: Number((box.y / ch).toFixed(6)),
+                w: Number((box.w / cw).toFixed(6)),
+                h: Number((box.h / ch).toFixed(6))
+            };
+            if (cropWidget) cropWidget.value = JSON.stringify(norm);
+            if (fitWidget) fitWidget.value = "Visual Crop (Resize to Target)";
+            node.setDirtyCanvas(true, true);
+            closeModal();
+        };
+
+        // キーボード矢印キーによる微調整（元画像実ピクセル基準で1px / Shift時10px移動）
+        const onKeyDown = (e) => {
+            const stepRealPx = e.shiftKey ? 10 : 1;
+            const stepX = (stepRealPx / img.width) * cw;
+            const stepY = (stepRealPx / img.height) * ch;
+
+            let handled = true;
+            switch (e.key) {
+                case "ArrowLeft":
+                    box.x -= stepX;
+                    break;
+                case "ArrowRight":
+                    box.x += stepX;
+                    break;
+                case "ArrowUp":
+                    box.y -= stepY;
+                    break;
+                case "ArrowDown":
+                    box.y += stepY;
+                    break;
+                case "Enter":
+                    applyCropAndClose();
+                    break;
+                case "Escape":
+                    closeModal();
+                    break;
+                default:
+                    handled = false;
+            }
+
+            if (handled) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.key.startsWith("Arrow")) {
+                    clampBox();
+                    draw();
+                }
+            }
+        };
+
+        window.addEventListener("mousemove", onMouseMove);
+        window.addEventListener("mouseup", onMouseUp);
+        window.addEventListener("keydown", onKeyDown, true);
+
+        const closeModal = () => {
+            window.removeEventListener("mousemove", onMouseMove);
+            window.removeEventListener("mouseup", onMouseUp);
+            window.removeEventListener("keydown", onKeyDown, true);
+            if (overlay.parentNode) {
+                document.body.removeChild(overlay);
+            }
+        };
+
+        const footer = document.createElement("div");
+        Object.assign(footer.style, {
+            display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "4px", flexWrap: "wrap"
+        });
+
+        const leftGroup = document.createElement("div");
+        Object.assign(leftGroup.style, { display: "flex", gap: "8px" });
+
+        const rightGroup = document.createElement("div");
+        Object.assign(rightGroup.style, { display: "flex", gap: "8px" });
+
+        const makeBtn = (label, bg) => {
+            const b = document.createElement("button");
+            b.textContent = label;
+            Object.assign(b.style, {
+                padding: "8px 14px", border: "none", borderRadius: "5px",
+                backgroundColor: bg, color: "#fff", cursor: "pointer", fontWeight: "bold", fontSize: "12px"
+            });
+            return b;
+        };
+
+        const centerResetBtn = makeBtn(t.modalCenterReset, "#2e6b5e");
+        centerResetBtn.onclick = () => {
+            initDefaultBox();
+            clampBox();
+            draw();
+        };
+
+        const clearResetBtn = makeBtn(t.modalReset, "#6e3b3b");
+        clearResetBtn.onclick = () => {
+            if (cropWidget) cropWidget.value = "";
+            if (fitWidget && fitWidget.value === "Visual Crop (Resize to Target)") {
+                fitWidget.value = "Fit & Pad";
+            }
+            node.setDirtyCanvas(true, true);
+            closeModal();
+        };
+
+        const cancelBtn = makeBtn(t.modalCancel, "#3a3a3a");
+        cancelBtn.onclick = closeModal;
+
+        const applyBtn = makeBtn(t.modalApply, "#007acc");
+        applyBtn.onclick = applyCropAndClose;
+
+        leftGroup.append(centerResetBtn, clearResetBtn);
+        rightGroup.append(cancelBtn, applyBtn);
+        footer.append(leftGroup, rightGroup);
+        panel.append(header, infoBar, canvas, footer);
+        overlay.appendChild(panel);
+        document.body.appendChild(overlay);
+        draw();
+    };
+    img.src = imgUrl;
+}
+
 app.registerExtension({
     name: "ComfyUI.SmartAspectRatioPad",
     async beforeRegisterNodeDef(nodeType, nodeData, app) {
         if (nodeData.name === "SmartAspectRatioPad") {
+            let presetMap = {};
+            try {
+                const res = await api.fetchApi("/smartpad/get_presets");
+                if (res.ok) {
+                    const data = await res.json();
+                    presetMap = data.presets || {};
+                }
+            } catch {}
+
             const onNodeCreated = nodeType.prototype.onNodeCreated;
             nodeType.prototype.onNodeCreated = function () {
                 const r = onNodeCreated ? onNodeCreated.apply(this, arguments) : undefined;
@@ -60,6 +472,17 @@ app.registerExtension({
                 const presetWidget = this.widgets.find((w) => w.name === "target_preset");
                 const widthWidget = this.widgets.find((w) => w.name === "override_width");
                 const heightWidget = this.widgets.find((w) => w.name === "override_height");
+
+                const openCropBtn = this.addWidget("button", t.openCropBtn, null, async () => {
+                    try {
+                        const res = await api.fetchApi("/smartpad/get_presets");
+                        if (res.ok) {
+                            const data = await res.json();
+                            presetMap = data.presets || presetMap;
+                        }
+                    } catch {}
+                    openVisualCropModal(this, presetMap);
+                });
 
                 const addBtn = this.addWidget("button", t.addBtn, null, async () => {
                     const currentT = getTexts();
@@ -81,6 +504,7 @@ app.registerExtension({
 
                     if (res.ok) {
                         const data = await res.json();
+                        presetMap = data.preset_map || presetMap;
                         presetWidget.options.values = data.presets;
                         presetWidget.value = name;
                         widthWidget.value = 0;
@@ -106,6 +530,7 @@ app.registerExtension({
 
                     if (res.ok) {
                         const data = await res.json();
+                        presetMap = data.preset_map || presetMap;
                         presetWidget.options.values = data.presets;
                         presetWidget.value = data.presets[0];
                         this.setDirtyCanvas(true, true);
@@ -124,6 +549,7 @@ app.registerExtension({
 
                     if (res.ok) {
                         const data = await res.json();
+                        presetMap = data.preset_map || presetMap;
                         presetWidget.options.values = data.presets;
                         presetWidget.value = current;
                         this.setDirtyCanvas(true, true);
@@ -152,6 +578,7 @@ app.registerExtension({
 
                     if (res.ok) {
                         const data = await res.json();
+                        presetMap = data.preset_map || presetMap;
                         presetWidget.options.values = data.presets;
                         if (data.presets.includes(currentSelected)) {
                             presetWidget.value = currentSelected;
@@ -168,6 +595,7 @@ app.registerExtension({
                         const nextT = I18N[newLang];
                         const sortIdx = Math.max(0, prevT.sortOptions.indexOf(sortCombo.value));
 
+                        openCropBtn.name = nextT.openCropBtn;
                         addBtn.name = nextT.addBtn;
                         delBtn.name = nextT.delBtn;
                         upBtn.name = nextT.upBtn;

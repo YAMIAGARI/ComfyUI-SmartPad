@@ -32,7 +32,8 @@
         "options": {
           "Fit & Pad": "枠内にフィット＋余白 (拡大・縮小)",
           "Shrink Only & Pad": "縮小のみ＋余白 (原寸維持)",
-          "Crop & Pad": "切り抜き＋余白 (カットダウン)"
+          "Crop & Pad": "切り抜き＋余白 (カットダウン)",
+          "Visual Crop (Resize to Target)": "ビジュアルクロップ (指定範囲を目標サイズへ)"
         }
       },
       "resize_method": {
@@ -55,6 +56,9 @@
           "gray": "グレー (gray)",
           "edge_average": "画像の平均色 (edge_average)"
         }
+      },
+      "crop_box": {
+        "name": "クロップ座標JSON (GUI自動設定)"
       },
       "ext_width": {
         "name": "外部入力: 幅 (INT)"
