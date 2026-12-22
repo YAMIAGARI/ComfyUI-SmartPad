@@ -504,12 +504,11 @@ app.registerExtension({
                 const padPosWidget = this.widgets.find((w) => w.name === "pad_position");
                 const padColorWidget = this.widgets.find((w) => w.name === "pad_color");
                 const hexColorWidget = this.widgets.find((w) => w.name === "custom_hex_color");
+                const invertAlphaWidget = this.widgets.find((w) => w.name === "invert_alpha_mask");
                 const cropBoxWidget = this.widgets.find((w) => w.name === "crop_box");
 
-                // crop_box は内部JSON用なのでノード上では常に非表示にしてスッキリさせる
                 toggleWidgetVisibility(cropBoxWidget, false);
 
-                // HEX入力時は先頭の # を自動除去して16進英数字のみ整形（Python側で # を自動付与扱い）
                 if (hexColorWidget) {
                     const origHexCb = hexColorWidget.callback;
                     hexColorWidget.callback = function (val) {
@@ -521,7 +520,6 @@ app.registerExtension({
                     };
                 }
 
-                // 0. ビジュアルクロップエディタ起動ボタン
                 const openCropBtn = this.addWidget("button", t.openCropBtn, null, async () => {
                     try {
                         const res = await api.fetchApi("/smartpad/get_presets");
@@ -533,7 +531,6 @@ app.registerExtension({
                     openVisualCropModal(this, presetMap, () => refreshDynamicWidgets());
                 });
 
-                // プリセット管理折りたたみトグル
                 const toggleMgrBtn = this.addWidget("button", t.presetMgrToggleClosed, null, () => {
                     presetMgrExpanded = !presetMgrExpanded;
                     const currT = getTexts();
@@ -541,7 +538,6 @@ app.registerExtension({
                     refreshDynamicWidgets();
                 });
 
-                // 1. プリセット追加ボタン
                 const addBtn = this.addWidget("button", t.addBtn, null, async () => {
                     const currentT = getTexts();
                     const w = widthWidget.value;
@@ -571,7 +567,6 @@ app.registerExtension({
                     }
                 });
 
-                // 2. プリセット削除ボタン
                 const delBtn = this.addWidget("button", t.delBtn, null, async () => {
                     const currentT = getTexts();
                     const current = presetWidget.value;
@@ -596,7 +591,6 @@ app.registerExtension({
                     }
                 });
 
-                // 3. 手動移動ボタン
                 const movePreset = async (direction) => {
                     const current = presetWidget.value;
                     if (current === "Custom (Use Override)") return;
@@ -619,7 +613,6 @@ app.registerExtension({
                 const upBtn = this.addWidget("button", t.upBtn, null, () => movePreset("up"));
                 const downBtn = this.addWidget("button", t.downBtn, null, () => movePreset("down"));
 
-                // 4. 一括ソート基準 & 実行ボタン
                 const sortCombo = this.addWidget("combo", t.sortModeLabel, t.sortOptions[0], () => {}, {
                     values: t.sortOptions
                 });
@@ -650,38 +643,37 @@ app.registerExtension({
 
                 const presetMgrWidgets = [addBtn, delBtn, upBtn, downBtn, sortCombo, sortBtn];
 
-                // 選択中の設定に応じて必要なウィジェットだけを表示する関数
+                const hasAlphaMaskConnected = () => {
+                    if (!this.inputs) return false;
+                    const alphaInp = this.inputs.find((inp) => inp.name === "alpha_mask");
+                    return !!(alphaInp && alphaInp.link != null);
+                };
+
                 const refreshDynamicWidgets = () => {
                     const sMode = sizingModeWidget?.value;
                     const fMode = fitModeWidget?.value;
                     const pColor = padColorWidget?.value;
 
-                    // 1. long_edge は "Aspect Ratio + Long Edge" の時だけ表示
                     toggleWidgetVisibility(longEdgeWidget, sMode === "Aspect Ratio + Long Edge");
-
-                    // 2. resize_method は "Crop & Pad"（リサイズしないモード）以外の時だけ表示
                     toggleWidgetVisibility(resizeMethodWidget, fMode !== "Crop & Pad");
 
-                    // 3. Visual Crop モード時は余白が出ないため pad_position / pad_color / hex を隠す
                     const usesPad = fMode !== "Visual Crop (Resize to Target)";
                     toggleWidgetVisibility(padPosWidget, usesPad);
                     toggleWidgetVisibility(padColorWidget, usesPad);
-
-                    // 4. custom_hex_color は余白あり かつ pad_color == "custom_hex" の時だけ表示
                     toggleWidgetVisibility(hexColorWidget, usesPad && pColor === "custom_hex");
 
-                    // 5. プリセット管理ボタン群はトグル展開時のみ表示
+                    // invert_alpha_mask は alpha_mask スロットに配線がある時だけ自動表示
+                    toggleWidgetVisibility(invertAlphaWidget, hasAlphaMaskConnected());
+
                     for (const w of presetMgrWidgets) {
                         toggleWidgetVisibility(w, presetMgrExpanded);
                     }
 
-                    // ノードの高さを内容に合わせて自動リサイズ
                     const minSize = this.computeSize();
                     this.setSize([Math.max(this.size[0], minSize[0]), minSize[1]]);
                     this.setDirtyCanvas(true, true);
                 };
 
-                // 各プルダウン変更時に表示を即時更新
                 for (const w of [sizingModeWidget, fitModeWidget, padColorWidget]) {
                     if (w) {
                         const origCb = w.callback;
@@ -692,17 +684,21 @@ app.registerExtension({
                     }
                 }
 
-                // ワークフロー読み込み時（configure）にも表示状態を同期
+                // 配線接続・解除時にも invert_alpha_mask の表示を更新
+                const origOnConnectionsChange = this.onConnectionsChange;
+                this.onConnectionsChange = function () {
+                    if (origOnConnectionsChange) origOnConnectionsChange.apply(this, arguments);
+                    refreshDynamicWidgets();
+                };
+
                 const origConfigure = this.onConfigure;
                 this.onConfigure = function () {
                     if (origConfigure) origConfigure.apply(this, arguments);
                     setTimeout(() => refreshDynamicWidgets(), 0);
                 };
 
-                // 初回作成時の表示反映
                 setTimeout(() => refreshDynamicWidgets(), 0);
 
-                // 言語設定変更時のUIラベル動的追従
                 const onDrawForeground = this.onDrawForeground;
                 this.onDrawForeground = function () {
                     const newLang = getLocaleKey();

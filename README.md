@@ -1,6 +1,6 @@
 # ComfyUI-SmartPad
 
-A lightweight, dependency-free custom node for **ComfyUI** that dynamically adjusts image aspect ratios and adds padding (or crops) with automatic multiple-rounding, an interactive visual crop editor, context-aware dynamic UI, custom HEX/RGBA padding colors, GUI preset management, and bilingual UI support (English / Japanese).
+A lightweight, dependency-free custom node for **ComfyUI** that dynamically adjusts image aspect ratios and adds padding (or crops) with automatic multiple-rounding, an interactive visual crop editor, context-aware dynamic UI, full alpha-channel / `LoadImage` mask passthrough, custom HEX/RGBA padding colors, GUI preset management, and bilingual UI support (English / Japanese).
 
 [日本語の説明はこちら](#日本語ドキュメント)
 
@@ -9,7 +9,10 @@ A lightweight, dependency-free custom node for **ComfyUI** that dynamically adju
 ## Features
 
 - **Context-Aware Dynamic UI**
-  - Automatically shows only the parameters relevant to your current mode (`long_edge`, `resize_method`, `pad_position`, `pad_color`, `custom_hex_color`) and collapses preset management controls into an expandable drawer to keep the node compact.
+  - Automatically shows only the parameters relevant to your current mode (`long_edge`, `resize_method`, `pad_position`, `pad_color`, `custom_hex_color`, `invert_alpha_mask`) and collapses preset management controls into an expandable drawer to keep the node compact.
+- **Full Alpha Channel & `LoadImage` Mask Passthrough**
+  - Connect `LoadImage`'s `MASK` output directly into the optional `alpha_mask` input (`invert_alpha_mask` defaults to `True` to match ComfyUI's inverted transparency convention) so transparent PNGs keep their transparency without needing a separate `Join Image with Alpha` node.
+  - Preserves existing 4-channel RGBA inputs automatically and outputs both a 4-channel RGBA `IMAGE` (when transparency is present or `transparent_rgba` is chosen) and an `alpha_mask` (`MASK`) alongside `pad_mask`.
 - **Interactive Visual Crop & Preview Editor**
   - Open a modal editor directly from the node (`🖼️ Visual Crop & Preview Editor`) that automatically loads the preview image from connected upstream nodes.
   - Drag the aspect-locked selection frame or resize it using corner handles with a dark outer mask and rule-of-thirds grid overlay.
@@ -29,13 +32,11 @@ A lightweight, dependency-free custom node for **ComfyUI** that dynamically adju
   - **Visual Crop (Resize to Target)**: Crops the exact region defined in the visual editor (`crop_box`) and resizes it cleanly to the target resolution without padding.
 - **Selectable Resize Interpolation**
   - Supports `lanczos`, `bicubic`, `area`, `bilinear`, and `nearest-exact` via ComfyUI's built-in `common_upscale`.
-- **Custom Padding Colors & Alpha Channel Support**
-  - Choose from `black`, `white`, `gray`, `edge_average`, **`custom_hex`** (auto-prefixed `#`, enter hex digits only like `FF5500` or 8-digit RGBA `FF550080`), or **`transparent_rgba`** (outputs a 4-channel RGBA image with transparent padding).
+- **Custom Padding Colors & Transparent Padding**
+  - Choose from `black`, `white`, `gray`, `edge_average`, **`custom_hex`** (auto-prefixed `#`, enter hex digits only like `FF5500` or 8-digit RGBA `FF550080`), or **`transparent_rgba`** (transparent padding).
 - **GUI Preset Manager & Sorting**
   - Save current override dimensions as reusable presets directly from the node UI (`presets.json`).
   - Delete presets, reorder them manually (`Up` / `Down`), or batch-sort by **Width > Height**, **Aspect Ratio (W/H)**, or **Name**.
-- **Outpaint-Ready Mask Output**
-  - Outputs a `MASK` (`1.0` for padded regions, `0.0` for the original image area) alongside the processed `IMAGE` and final `INT` dimensions (`final_width`, `final_height`).
 - **Auto Bilingual UI (EN / JA)**
   - Automatically switches node labels, options, and GUI buttons between English and Japanese based on ComfyUI's `Comfy.Locale` setting.
 
@@ -89,6 +90,8 @@ Search for **`Smart Aspect Ratio & Pad`** (Category: `image/transform`).
 | `pad_position` | `COMBO` | *(Hidden in `Visual Crop` mode)* Anchor alignment for image placement or cropping (`center`, `top-left`, `top-center`, `bottom-center`). |
 | `pad_color` | `COMBO` | *(Hidden in `Visual Crop` mode)* Fill color for padded areas (`black`, `white`, `gray`, `edge_average`, `custom_hex`, `transparent_rgba`). |
 | `custom_hex_color` | `STRING` | *(Shown when `pad_color` is `custom_hex`)* Hex digits without `#` (`RRGGBB` or `RRGGBBAA`, e.g., `FF5500`). |
+| `invert_alpha_mask` | `BOOLEAN` | *(Shown when `alpha_mask` is connected)* `True` = `LoadImage` convention (`1.0` = transparent), `False` = direct alpha (`1.0` = opaque). |
+| `alpha_mask` *(Optional)* | `MASK` | Optional transparency mask input (connect directly from `LoadImage`'s `MASK` output). |
 | `ext_width` *(Optional)* | `INT` | External width input from another node (highest priority). |
 | `ext_height` *(Optional)* | `INT` | External height input from another node (highest priority). |
 
@@ -96,8 +99,9 @@ Search for **`Smart Aspect Ratio & Pad`** (Category: `image/transform`).
 
 | Output | Type | Description |
 | :--- | :--- | :--- |
-| `image` | `IMAGE` | Resized/cropped and padded image (RGB or RGBA). |
-| `pad_mask` | `MASK` | Binary mask (`1.0` = padded area, `0.0` = original image area). |
+| `image` | `IMAGE` | Resized/cropped and padded image (3-channel RGB or 4-channel RGBA). |
+| `pad_mask` | `MASK` | Binary mask (`1.0` = padded area, `0.0` = original image placement area). |
+| `alpha_mask` | `MASK` | Transparency mask (`1.0` = transparent, `0.0` = opaque) reflecting both input alpha and transparent padding. |
 | `final_width` | `INT` | Final output width after rounding. |
 | `final_height` | `INT` | Final output height after rounding. |
 
@@ -117,7 +121,10 @@ This project is released under the [MIT License](LICENSE).
 ### 主な機能
 
 - **選択状態に応じた動的UI表示**
-  - 選択中のモードや設定に応じて必要なパラメータ（長辺サイズ・補間方法・余白位置・余白カラー・カラーコード入力など）だけが自動表示されます。プリセット管理・ソートボタンも折りたたみ収納できるため、ノードが縦長になりすぎません。
+  - 選択中のモードや配線状態に応じて必要なパラメータ（長辺サイズ・補間方法・余白位置・余白カラー・カラーコード入力・アルファマスク反転など）だけが自動表示されます。プリセット管理・ソートボタンも折りたたみ収納できるため、ノードが縦長になりすぎません。
+- **透過PNG（アルファチャンネル）＆ `LoadImage` の `MASK` 直接入力対応**
+  - 標準の `LoadImage` ノードの `MASK` ピンを本ノードの `alpha_mask` に直接繋ぐだけで、別途 `Join Image with Alpha` ノードを挟まずに透過PNGの透明部分を維持したまま余白追加・リサイズ・切り抜きができます（`invert_alpha_mask` は初期状態で `LoadImage` 仕様の反転ONになっています）。
+  - 出力側も4チャンネルRGBAの `IMAGE` と、ComfyUI標準形式の `alpha_mask`（透明=1.0, 不透明=0.0）の両方を出力します。
 - **ビジュアルクロップ＆プレビューエディタ**
   - ノード上の **`🖼️ ビジュアルクロップ＆プレビュー編集`** ボタンから、接続された上流ノードの画像をプレビュー表示する専用モーダルを開けます。
   - 目標アスペクト比にロックされた枠のドラッグ移動、四隅ハンドルによる拡大縮小、三分割グリッド・枠外ダークマスク表示に対応しています。
@@ -140,8 +147,6 @@ This project is released under the [MIT License](LICENSE).
 - **GUIからのプリセット管理・ソート機能**
   - ノード下部の折りたたみメニューから、現在のオーバーライド値をプリセットとして `presets.json` に保存・削除できます。
   - 手動での上下移動（`↑` / `↓`）や、**左辺 > 右辺（W > H）**・**アスペクト比順（W/H 降順）**・**名前順**での一括ソートが可能です。
-- **アウトペイント用マスク＆最終サイズ出力**
-  - 余白部分を白（`1.0`）、元画像部分を黒（`0.0`）としたマスク（`pad_mask`）と、最終的な出力幅・高さ（`final_width` / `final_height`）を同時出力します。
 - **日英UI自動切り替え**
   - ComfyUIの環境設定（`Comfy.Locale`）に連動し、日本語UIと英語UIが自動で切り替わります。
 

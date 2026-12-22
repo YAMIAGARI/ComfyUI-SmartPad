@@ -62,8 +62,14 @@
       "custom_hex_color": {
         "name": "カラーコード (#自動付与 / RRGGBB)"
       },
+      "invert_alpha_mask": {
+        "name": "アルファマスク反転 (LoadImage用)"
+      },
       "crop_box": {
         "name": "クロップ座標JSON (GUI自動設定)"
+      },
+      "alpha_mask": {
+        "name": "入力アルファマスク (LoadImageのMASK)"
       },
       "ext_width": {
         "name": "外部入力: 幅 (INT)"
@@ -80,9 +86,12 @@
         "name": "余白マスク"
       },
       "2": {
-        "name": "出力幅"
+        "name": "出力アルファマスク"
       },
       "3": {
+        "name": "出力幅"
+      },
+      "4": {
         "name": "出力高さ"
       }
     }
